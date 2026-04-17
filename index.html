@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+  <title>PolyBoard Manager</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', 'Helvetica Neue', sans-serif; background: #f2f4f7; }
+    #root { max-width: 520px; margin: 0 auto; min-height: 100vh; }
+    input, select, button { font-family: inherit; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+    @keyframes slideUp { from { transform: translateY(100%); } to { transform: translateY(0); } }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@18.2.0",
+    "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+    "firebase/app": "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js",
+    "firebase/firestore": "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js"
+  }
+}
+</script>
+
+<script type="module">
+import React, { useState, useEffect, useCallback } from "react";
+import { createRoot } from "react-dom/client";
+import { initializeApp } from "firebase/app";
+import { getFirestore, collection, addDoc, onSnapshot, query, orderBy, serverTimestamp } from "firebase/firestore";
+
+// ── Firebase ──────────────────────────────────────────────────────────────────
+const firebaseConfig = {
+  apiKey: "AIzaSyCodRXaISDg4-8SPyryhAkvB-zIAIvmSek",
+  authDomain: "polystyrene-fb1ed.firebaseapp.com",
+  projectId: "polystyrene-fb1ed",
+  storageBucket: "polystyrene-fb1ed.firebasestorage.app",
+  messagingSenderId: "141512922589",
+  appId: "1:141512922589:web:1ac69181695c403e6a1234"
+};
+const firebaseApp = initializeApp(firebaseConfig);
+const db = getFirestore(firebaseApp);
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+const SILOS = [1,2,3,4,5];
+const BOARD = { length: 3, height: 1, width: 1.3 };
+const DEFECT_TYPES = ["Crack","Miscut","Surface Damage","Dimension Error","Breakage","Other"];
+const TABS = [
+  { id:"dashboard", icon:"📊", label:"Dashboard",  color:"#F5A623",
+    description:"Your factory at a glance",
+    help:"The Dashboard is your home screen. It shows a live summary of everything happening in your factory — orders, boards used, defects, and blocks moulded across all 5 silos. All data updates in real time as your team enters records from their phones." },
+  { id:"orders",    icon:"📦", label:"Orders",     color:"#4A90D9",
+    description:"Track customer board orders",
+    help:"Use the Orders tab to record every customer order. Tap '+ New Order', enter the customer name, date, boards ordered, and boards actually used. The app calculates wastage automatically. All team members see every order in real time." },
+  { id:"defects",   icon:"⚠️",  label:"Defects",    color:"#E05C5C",
+    description:"Log cutting defects & issues",
+    help:"The Defects tab records any problem during cutting — cracks, miscuts, surface damage and more. Tap '+ Log Defect', choose the type, enter how many pieces were affected, and optionally link it to a customer order. Over time this shows which defects are most common." },
+  { id:"silostock", icon:"🏭", label:"Silo Stock", color:"#50C878",
+    description:"Record raw material per silo",
+    help:"The Silo Stock tab tracks how much raw polystyrene has been loaded into each of your 5 silos. Every time material arrives, tap '+ Add Stock', select the silo, enter the quantity, and add supplier details. Each silo shows its running total." },
+  { id:"moulding",  icon:"🧱", label:"Moulding",   color:"#B57BFF",
+    description:"Record blocks produced per silo",
+    help:"The Moulding tab records production output after each moulding session. Tap '+ Log Session', select the silo, and enter the number of blocks produced. The tab shows cumulative totals per silo with full history saved permanently in the cloud." }
+];
+
+const today = () => new Date().toISOString().slice(0,10);
+const h = React.createElement;
+
+// ── Firebase Hook ─────────────────────────────────────────────────────────────
+function useCollection(colName) {
+  const [docs, setDocs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    const q = query(collection(db, colName), orderBy("createdAt","desc"));
+    const unsub = onSnapshot(q, snap => {
+      setDocs(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+      setLoading(false);
+    }, () => setLoading(false));
+    return unsub;
+  }, [colName]);
+  const add = useCallback(async (data) => {
+    await addDoc(collection(db, colName), { ...data, createdAt: serverTimestamp() });
+  }, [colName]);
+  return { docs, loading, add };
+}
+
+// ── Small UI Helpers ──────────────────────────────────────────────────────────
+const css = (obj) => Object.entries(obj).map(([k,v]) => `${k.replace(/([A-Z])/g,'-$1').toLowerCase()}:${v}`).join(';');
+
+function Spinner({ color="#F5A623" }) {
+  return h('div',{style:{display:'flex',justifyContent:'center',padding:40}},
+    h('div',{style:{width:36,height:36,border:`3px solid ${color}33`,borderTop:`3px solid ${color}`,borderRadius:'50%',animation:'spin 0.8s linear infinite'}})
+  );
+}
+
+function Badge({ value, color }) {
+  return h('span',{style:{background:color+'18',color,borderRadius:20,padding:'3px 10px',fontSize:12,fontWeight:700,whiteSpace:'nowrap'}}, value);
+}
+
+function LiveDot() {
+  return h('span',{style:{display:'inline-flex',alignItems:'center',gap:5}},
+    h('span',{style:{width:8,height:8,borderRadius:'50%',background:'#50C878',display:'inline-block',animation:'pulse 1.5s infinite'}}),
+    h('span',{style:{fontSize:11,color:'#50C878',fontWeight:700}},'LIVE')
+  );
+}
+
+function HelpCard({ tab }) {
+  const [open, setOpen] = useState(false);
+  return h('div',{style:{background:tab.color+'0d',border:`1.5px solid ${tab.color}30`,borderRadius:14,padding:'14px 18px',marginBottom:20}},
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',cursor:'pointer'},onClick:()=>setOpen(o=>!o)},
+      h('div',{style:{display:'flex',alignItems:'center',gap:8}},
+        h('span',{style:{fontSize:18}},'💡'),
+        h('span',{style:{fontWeight:700,fontSize:14,color:tab.color}},'How to use this tab')
+      ),
+      h('span',{style:{color:tab.color,fontSize:16,fontWeight:700}},open?'▲':'▼')
+    ),
+    open && h('p',{style:{margin:'12px 0 0',fontSize:14,color:'#555',lineHeight:1.75}}, tab.help)
+  );
+}
+
+function StatCard({ icon, label, value, sub, color }) {
+  return h('div',{style:{background:'white',borderRadius:16,padding:'16px 14px',boxShadow:'0 2px 10px rgba(0,0,0,0.06)',flex:'1 1 120px',borderTop:`4px solid ${color}`,minWidth:0}},
+    h('div',{style:{fontSize:20,marginBottom:6}},icon),
+    h('div',{style:{fontSize:24,fontWeight:800,color:'#111',lineHeight:1}},value),
+    h('div',{style:{fontSize:11,fontWeight:700,color,marginTop:4,marginBottom:2}},label),
+    sub && h('div',{style:{fontSize:10,color:'#bbb'}},sub)
+  );
+}
+
+function SiloBox({ silo, value, sub, color }) {
+  return h('div',{style:{flex:'1 1 70px',background:'white',borderRadius:14,padding:'14px 10px',textAlign:'center',boxShadow:'0 2px 10px rgba(0,0,0,0.06)',borderBottom:`4px solid ${color}`}},
+    h('div',{style:{fontSize:10,fontWeight:700,color,marginBottom:4}},`SILO ${silo}`),
+    h('div',{style:{fontSize:22,fontWeight:800,color:'#111'}},value),
+    h('div',{style:{fontSize:10,color:'#bbb'}},sub)
+  );
+}
+
+function SiloBar({ silo, count, max, color }) {
+  return h('div',{style:{marginBottom:12}},
+    h('div',{style:{display:'flex',justifyContent:'space-between',marginBottom:5}},
+      h('span',{style:{fontSize:13,fontWeight:600,color:'#666'}},`Silo ${silo}`),
+      h('span',{style:{fontSize:13,fontWeight:700,color}},`${count} blocks`)
+    ),
+    h('div',{style:{background:color+'20',borderRadius:8,height:10}},
+      h('div',{style:{background:color,borderRadius:8,height:10,width:max>0?`${(count/max)*100}%`:'0%',transition:'width 0.6s ease'}})
+    )
+  );
+}
+
+function EmptyState({ icon, message, onAction, actionLabel, color }) {
+  return h('div',{style:{textAlign:'center',padding:'36px 20px'}},
+    h('div',{style:{fontSize:44,marginBottom:12}},icon),
+    h('p',{style:{color:'#aaa',fontSize:14,marginBottom:20,lineHeight:1.6}},message),
+    onAction && h('button',{onClick:onAction,style:{background:color,color:'white',border:'none',borderRadius:12,padding:'12px 24px',fontSize:14,fontWeight:700,cursor:'pointer'}},actionLabel)
+  );
+}
+
+// ── Sheet (Bottom Modal) ──────────────────────────────────────────────────────
+function Sheet({ title, subtitle, color, onClose, children }) {
+  return h('div',{style:{position:'fixed',inset:0,background:'rgba(0,0,0,0.5)',zIndex:200,display:'flex',alignItems:'flex-end',justifyContent:'center'}},
+    h('div',{style:{background:'white',borderRadius:'24px 24px 0 0',width:'100%',maxWidth:520,maxHeight:'92vh',overflowY:'auto',padding:'20px 22px 40px',animation:'slideUp 0.25s ease'}},
+      h('div',{style:{width:40,height:4,background:'#ddd',borderRadius:4,margin:'0 auto 22px'}}),
+      h('div',{style:{display:'flex',alignItems:'center',gap:10,marginBottom:4}},
+        h('div',{style:{width:12,height:12,borderRadius:'50%',background:color}}),
+        h('span',{style:{fontSize:17,fontWeight:800,color:'#111'}},title)
+      ),
+      subtitle && h('p',{style:{color:'#aaa',fontSize:13,margin:'0 0 20px 22px'}},subtitle),
+      h('div',{style:{marginTop:16}},children),
+      h('button',{onClick:onClose,style:{marginTop:12,width:'100%',background:'#f5f5f5',color:'#888',border:'none',borderRadius:12,padding:13,fontSize:14,fontWeight:600,cursor:'pointer'}},'Cancel')
+    )
+  );
+}
+
+// ── Form Controls ─────────────────────────────────────────────────────────────
+const inputStyle = {width:'100%',border:'1.5px solid #e8e8e8',borderRadius:10,padding:'12px 14px',fontSize:15,fontFamily:'inherit',color:'#222',background:'#fafafa',boxSizing:'border-box',outline:'none'};
+
+function Field({ label, children }) {
+  return h('div',{style:{marginBottom:16}},
+    h('label',{style:{fontSize:11,fontWeight:700,color:'#999',letterSpacing:0.5,display:'block',marginBottom:6,textTransform:'uppercase'}},label),
+    children
+  );
+}
+function Inp({ label, ...p }) {
+  return h(Field,{label}, h('input',{...p,style:{...inputStyle,...(p.style||{})}}));
+}
+function Sel({ label, children, ...p }) {
+  return h(Field,{label}, h('select',{...p,style:{...inputStyle,...(p.style||{})}},children));
+}
+function SaveBtn({ children, onClick, color }) {
+  return h('button',{onClick,style:{width:'100%',background:color,color:'white',border:'none',borderRadius:12,padding:14,fontSize:15,fontWeight:800,cursor:'pointer',marginTop:8,boxShadow:`0 4px 14px ${color}55`}},children);
+}
+function AddBtn({ label, color, onClick }) {
+  return h('button',{onClick,style:{background:color,color:'white',border:'none',borderRadius:12,padding:'11px 20px',fontSize:14,fontWeight:700,cursor:'pointer'}},label);
+}
+
+// ── Card wrapper ──────────────────────────────────────────────────────────────
+function Card({ children }) {
+  return h('div',{style:{background:'white',borderRadius:16,overflow:'hidden',boxShadow:'0 2px 10px rgba(0,0,0,0.06)'}},children);
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+function Dashboard({ orders, defects, siloStock, moulding, goTo }) {
+  const tab = TABS[0];
+  const totalBoards  = orders.reduce((a,o)=>a+(+o.boardsUsed||0),0);
+  const totalDefects = defects.reduce((a,d)=>a+(+d.quantity||0),0);
+  const totalMoulded = moulding.reduce((a,m)=>a+(+m.blocks||0),0);
+  const siloBlocks   = SILOS.map(s=>({ silo:s, count:moulding.filter(m=>m.silo==s).reduce((a,m)=>a+(+m.blocks||0),0) }));
+  const maxBlocks    = Math.max(...siloBlocks.map(s=>s.count),1);
+
+  return h('div',null,
+    h(HelpCard,{tab}),
+    h('div',{style:{display:'flex',gap:10,flexWrap:'wrap',marginBottom:20}},
+      h(StatCard,{icon:'📦',label:'Orders',   value:orders.length,  color:'#4A90D9',sub:'customer orders'}),
+      h(StatCard,{icon:'🪵',label:'Boards',   value:totalBoards,    color:'#F5A623',sub:`${(totalBoards*3*1*1.3).toFixed(1)} m³`}),
+      h(StatCard,{icon:'⚠️', label:'Defects',  value:totalDefects,   color:'#E05C5C',sub:'pieces flagged'}),
+      h(StatCard,{icon:'🧱',label:'Moulded',  value:totalMoulded,   color:'#B57BFF',sub:'total blocks'})
+    ),
+    h('div',{style:{background:'white',borderRadius:16,padding:'18px 20px',boxShadow:'0 2px 10px rgba(0,0,0,0.06)',marginBottom:16}},
+      h('div',{style:{fontWeight:800,fontSize:15,marginBottom:16}},'🏭 Blocks per Silo'),
+      siloBlocks.map(s=>h(SiloBar,{key:s.silo,silo:s.silo,count:s.count,max:maxBlocks,color:'#B57BFF'}))
+    ),
+    h('div',{style:{background:'white',borderRadius:16,padding:'18px 20px',boxShadow:'0 2px 10px rgba(0,0,0,0.06)',marginBottom:16}},
+      h('div',{style:{fontWeight:800,fontSize:15,marginBottom:14}},'📋 Recent Orders'),
+      orders.length===0
+        ? h('p',{style:{color:'#ccc',fontSize:13}},'No orders yet.')
+        : orders.slice(0,5).map(o=>h('div',{key:o.id,style:{display:'flex',justifyContent:'space-between',padding:'10px 0',borderBottom:'1px solid #f5f5f5'}},
+            h('div',null,
+              h('div',{style:{fontWeight:700,fontSize:14}},o.customer),
+              h('div',{style:{color:'#bbb',fontSize:12}},o.date)
+            ),
+            h('div',{style:{textAlign:'right'}},
+              h('div',{style:{fontWeight:700,color:'#4A90D9',fontSize:13}},`${o.boardsUsed||0} used`),
+              h(Badge,{value:(+o.boardsUsed||0)>=(+o.boardsOrdered||0)?'✓ Done':'In Progress',color:(+o.boardsUsed||0)>=(+o.boardsOrdered||0)?'#50C878':'#F5A623'})
+            )
+          ))
+    ),
+    h('div',{style:{background:'#fffbf0',border:'1.5px solid #F5A62325',borderRadius:16,padding:'16px 18px'}},
+      h('div',{style:{fontWeight:800,fontSize:13,color:'#F5A623',marginBottom:12}},'🚀 Quick Navigation'),
+      h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+        TABS.slice(1).map(t=>h('button',{key:t.id,onClick:()=>goTo(t.id),style:{background:t.color+'15',color:t.color,border:`1.5px solid ${t.color}33`,borderRadius:10,padding:'8px 14px',fontSize:13,fontWeight:700,cursor:'pointer'}},`${t.icon} ${t.label}`))
+      )
+    )
+  );
+}
+
+// ── Orders ────────────────────────────────────────────────────────────────────
+function Orders({ docs, loading, add }) {
+  const tab = TABS[1];
+  const [modal, setModal] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({date:today(),customer:'',boardsOrdered:'',boardsUsed:'',notes:''});
+  const f = k => e => setForm(p=>({...p,[k]:e.target.value}));
+  const save = async()=>{ if(!form.customer.trim()||!form.boardsOrdered) return; setSaving(true); await add(form); setSaving(false); setModal(false); setForm({date:today(),customer:'',boardsOrdered:'',boardsUsed:'',notes:''}); };
+
+  return h('div',null,
+    h(HelpCard,{tab}),
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}},
+      h('span',{style:{fontWeight:700,color:'#666',fontSize:14}},`${docs.length} order(s) on record`),
+      h(AddBtn,{label:'+ New Order',color:tab.color,onClick:()=>setModal(true)})
+    ),
+    loading ? h(Spinner,{color:tab.color})
+    : docs.length===0 ? h(EmptyState,{icon:'📦',message:"No orders yet. Tap '+ New Order' to add your first customer order.",onAction:()=>setModal(true),actionLabel:'+ New Order',color:tab.color})
+    : h(Card,null, docs.map((o,i)=>h('div',{key:o.id,style:{padding:'14px 18px',borderBottom:i<docs.length-1?'1px solid #f5f5f5':'none'}},
+        h('div',{style:{display:'flex',justifyContent:'space-between',marginBottom:5}},
+          h('span',{style:{fontWeight:800,fontSize:15}},o.customer),
+          h('span',{style:{fontSize:12,color:'#bbb'}},o.date)
+        ),
+        h('div',{style:{display:'flex',gap:8,flexWrap:'wrap'}},
+          h(Badge,{value:`${o.boardsOrdered} ordered`,color:'#888'}),
+          h(Badge,{value:`${o.boardsUsed||0} used`,color:tab.color}),
+          h(Badge,{value:(+o.boardsUsed||0)>=(+o.boardsOrdered||1)?'✓ Complete':'In Progress',color:(+o.boardsUsed||0)>=(+o.boardsOrdered||1)?'#50C878':'#F5A623'})
+        ),
+        o.notes && h('div',{style:{fontSize:12,color:'#aaa',marginTop:5}},`📝 ${o.notes}`)
+      ))
+    ),
+    modal && h(Sheet,{title:'New Customer Order',subtitle:'Fill in the order details',color:tab.color,onClose:()=>setModal(false)},
+      h(Inp,{label:'Date',type:'date',value:form.date,onChange:f('date')}),
+      h(Inp,{label:'Customer Name',value:form.customer,onChange:f('customer'),placeholder:'e.g. ABC Construction Ltd'}),
+      h(Inp,{label:'Boards Ordered',type:'number',value:form.boardsOrdered,onChange:f('boardsOrdered'),placeholder:'e.g. 20'}),
+      h(Inp,{label:'Boards Actually Used',type:'number',value:form.boardsUsed,onChange:f('boardsUsed'),placeholder:'e.g. 22'}),
+      h(Inp,{label:'Notes (optional)',value:form.notes,onChange:f('notes'),placeholder:'Any special instructions...'}),
+      h('div',{style:{background:'#f8f8f8',borderRadius:10,padding:'10px 14px',marginBottom:4,fontSize:12,color:'#999'}},`📐 Board spec: ${BOARD.length}m × ${BOARD.height}m × ${BOARD.width}m`),
+      h(SaveBtn,{color:tab.color,onClick:save},saving?'Saving...':'Save Order')
+    )
+  );
+}
+
+// ── Defects ───────────────────────────────────────────────────────────────────
+function Defects({ docs, loading, add, orders }) {
+  const tab = TABS[2];
+  const [modal, setModal] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({date:today(),orderId:'',orderName:'',defectType:DEFECT_TYPES[0],quantity:'1',description:''});
+  const f = k => e => setForm(p=>({...p,[k]:e.target.value}));
+  const summary = DEFECT_TYPES.map(t=>({t,c:docs.filter(d=>d.defectType===t).reduce((a,d)=>a+(+d.quantity||0),0)})).filter(x=>x.c>0);
+  const save = async()=>{ setSaving(true); await add(form); setSaving(false); setModal(false); setForm({date:today(),orderId:'',orderName:'',defectType:DEFECT_TYPES[0],quantity:'1',description:''}); };
+
+  return h('div',null,
+    h(HelpCard,{tab}),
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}},
+      h('span',{style:{fontWeight:700,color:'#666',fontSize:14}},`${docs.length} defect log(s)`),
+      h(AddBtn,{label:'+ Log Defect',color:tab.color,onClick:()=>setModal(true)})
+    ),
+    summary.length>0 && h('div',{style:{display:'flex',gap:8,flexWrap:'wrap',marginBottom:16}},
+      summary.map(x=>h('div',{key:x.t,style:{background:'#fff5f5',border:'1px solid #ffd5d5',borderRadius:10,padding:'8px 14px',fontSize:13}},
+        h('span',{style:{color:tab.color,fontWeight:800}},`${x.c}× `),
+        h('span',{style:{color:'#666'}},x.t)
+      ))
+    ),
+    loading ? h(Spinner,{color:tab.color})
+    : docs.length===0 ? h(EmptyState,{icon:'✅',message:"No defects logged yet. Tap '+ Log Defect' when a cutting issue occurs.",onAction:()=>setModal(true),actionLabel:'+ Log Defect',color:tab.color})
+    : h(Card,null, docs.map((d,i)=>h('div',{key:d.id,style:{padding:'14px 18px',borderBottom:i<docs.length-1?'1px solid #f5f5f5':'none'}},
+        h('div',{style:{display:'flex',justifyContent:'space-between',marginBottom:6}},
+          h(Badge,{value:d.defectType,color:tab.color}),
+          h('span',{style:{fontSize:12,color:'#bbb'}},d.date)
+        ),
+        h('div',{style:{fontSize:13,color:'#444'}},`${d.quantity} piece(s) affected${d.orderName?` · ${d.orderName}`:''}`),
+        d.description && h('div',{style:{fontSize:12,color:'#999',marginTop:4}},d.description)
+      ))
+    ),
+    modal && h(Sheet,{title:'Log a Cutting Defect',subtitle:'Record what went wrong during cutting',color:tab.color,onClose:()=>setModal(false)},
+      h(Inp,{label:'Date',type:'date',value:form.date,onChange:f('date')}),
+      h(Sel,{label:'Defect Type',value:form.defectType,onChange:f('defectType')},
+        DEFECT_TYPES.map(t=>h('option',{key:t},t))
+      ),
+      h(Inp,{label:'Number of Pieces Affected',type:'number',value:form.quantity,onChange:f('quantity')}),
+      h(Sel,{label:'Link to Customer Order (optional)',value:form.orderId,onChange:e=>{ const o=orders.find(o=>o.id===e.target.value); setForm(p=>({...p,orderId:e.target.value,orderName:o?o.customer:''})); }},
+        h('option',{value:''},'— No linked order —'),
+        orders.map(o=>h('option',{key:o.id,value:o.id},`${o.customer} (${o.date})`))
+      ),
+      h(Inp,{label:'Description (optional)',value:form.description,onChange:f('description'),placeholder:'Describe what happened...'}),
+      h(SaveBtn,{color:tab.color,onClick:save},saving?'Saving...':'Save Defect Log')
+    )
+  );
+}
+
+// ── Silo Stock ────────────────────────────────────────────────────────────────
+function SiloStock({ docs, loading, add }) {
+  const tab = TABS[3];
+  const [modal, setModal] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({date:today(),silo:'1',amount:'',unit:'kg',notes:''});
+  const f = k => e => setForm(p=>({...p,[k]:e.target.value}));
+  const siloTotals = SILOS.map(s=>({ silo:s, total:docs.filter(d=>d.silo==s).reduce((a,d)=>a+(+d.amount||0),0), unit:docs.filter(d=>d.silo==s).slice(-1)[0]?.unit||'kg' }));
+  const save = async()=>{ if(!form.amount) return; setSaving(true); await add(form); setSaving(false); setModal(false); setForm({date:today(),silo:'1',amount:'',unit:'kg',notes:''}); };
+
+  return h('div',null,
+    h(HelpCard,{tab}),
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}},
+      h('span',{style:{fontWeight:700,color:'#666',fontSize:14}},'Raw material levels'),
+      h(AddBtn,{label:'+ Add Stock',color:tab.color,onClick:()=>setModal(true)})
+    ),
+    h('div',{style:{display:'flex',gap:10,flexWrap:'wrap',marginBottom:18}},
+      siloTotals.map(s=>h(SiloBox,{key:s.silo,silo:s.silo,value:s.total,sub:s.unit,color:tab.color}))
+    ),
+    loading ? h(Spinner,{color:tab.color})
+    : docs.length===0 ? h(EmptyState,{icon:'🏭',message:"No stock entries yet. Tap '+ Add Stock' when material is loaded into a silo.",onAction:()=>setModal(true),actionLabel:'+ Add Stock',color:tab.color})
+    : h(Card,null, docs.map((e,i)=>h('div',{key:e.id,style:{display:'flex',justifyContent:'space-between',padding:'13px 18px',borderBottom:i<docs.length-1?'1px solid #f5f5f5':'none'}},
+        h('div',null,
+          h('span',{style:{fontWeight:700,color:tab.color}},`Silo ${e.silo}`),
+          h('span',{style:{color:'#444',fontSize:14,marginLeft:8}},`${e.amount} ${e.unit}`),
+          e.notes && h('div',{style:{fontSize:12,color:'#aaa',marginTop:3}},e.notes)
+        ),
+        h('span',{style:{fontSize:12,color:'#bbb'}},e.date)
+      ))
+    ),
+    modal && h(Sheet,{title:'Add Raw Material Stock',subtitle:'Record polystyrene loaded into a silo',color:tab.color,onClose:()=>setModal(false)},
+      h(Inp,{label:'Date',type:'date',value:form.date,onChange:f('date')}),
+      h(Sel,{label:'Silo Number',value:form.silo,onChange:f('silo')}, SILOS.map(s=>h('option',{key:s,value:s},`Silo ${s}`))),
+      h(Inp,{label:'Amount',type:'number',value:form.amount,onChange:f('amount'),placeholder:'e.g. 500'}),
+      h(Sel,{label:'Unit of Measurement',value:form.unit,onChange:f('unit')},
+        h('option',null,'kg'), h('option',null,'bags'), h('option',null,'tonnes')
+      ),
+      h(Inp,{label:'Notes (optional)',value:form.notes,onChange:f('notes'),placeholder:'Supplier name, batch number, etc.'}),
+      h(SaveBtn,{color:tab.color,onClick:save},saving?'Saving...':'Save Stock Entry')
+    )
+  );
+}
+
+// ── Moulding ──────────────────────────────────────────────────────────────────
+function Moulding({ docs, loading, add }) {
+  const tab = TABS[4];
+  const [modal, setModal] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [form, setForm] = useState({date:today(),silo:'1',blocks:'',notes:''});
+  const f = k => e => setForm(p=>({...p,[k]:e.target.value}));
+  const siloTotals = SILOS.map(s=>({ silo:s, total:docs.filter(m=>m.silo==s).reduce((a,m)=>a+(+m.blocks||0),0), sessions:docs.filter(m=>m.silo==s).length }));
+  const save = async()=>{ if(!form.blocks) return; setSaving(true); await add(form); setSaving(false); setModal(false); setForm({date:today(),silo:'1',blocks:'',notes:''}); };
+
+  return h('div',null,
+    h(HelpCard,{tab}),
+    h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:16}},
+      h('span',{style:{fontWeight:700,color:'#666',fontSize:14}},'Block production log'),
+      h(AddBtn,{label:'+ Log Session',color:tab.color,onClick:()=>setModal(true)})
+    ),
+    h('div',{style:{display:'flex',gap:10,flexWrap:'wrap',marginBottom:18}},
+      siloTotals.map(s=>h(SiloBox,{key:s.silo,silo:s.silo,value:s.total,sub:`${s.sessions} session(s)`,color:tab.color}))
+    ),
+    loading ? h(Spinner,{color:tab.color})
+    : docs.length===0 ? h(EmptyState,{icon:'🧱',message:"No sessions logged yet. Tap '+ Log Session' after each moulding run.",onAction:()=>setModal(true),actionLabel:'+ Log Session',color:tab.color})
+    : h(Card,null, docs.map((m,i)=>h('div',{key:m.id,style:{display:'flex',justifyContent:'space-between',padding:'13px 18px',borderBottom:i<docs.length-1?'1px solid #f5f5f5':'none'}},
+        h('div',null,
+          h('span',{style:{fontWeight:700,color:tab.color}},`Silo ${m.silo}`),
+          h('span',{style:{color:'#444',fontSize:14,marginLeft:8}},`${m.blocks} blocks`),
+          m.notes && h('div',{style:{fontSize:12,color:'#aaa',marginTop:3}},m.notes)
+        ),
+        h('span',{style:{fontSize:12,color:'#bbb'}},m.date)
+      ))
+    ),
+    modal && h(Sheet,{title:'Log Moulding Session',subtitle:'Record blocks produced from a silo',color:tab.color,onClose:()=>setModal(false)},
+      h(Inp,{label:'Date',type:'date',value:form.date,onChange:f('date')}),
+      h(Sel,{label:'Silo Number',value:form.silo,onChange:f('silo')}, SILOS.map(s=>h('option',{key:s,value:s},`Silo ${s}`))),
+      h(Inp,{label:'Number of Blocks Produced',type:'number',value:form.blocks,onChange:f('blocks'),placeholder:'e.g. 150'}),
+      h(Inp,{label:'Notes (optional)',value:form.notes,onChange:f('notes'),placeholder:'Shift, operator name, machine...'}),
+      h(SaveBtn,{color:tab.color,onClick:save},saving?'Saving...':'Save Session')
+    )
+  );
+}
+
+// ── App Root ──────────────────────────────────────────────────────────────────
+function App() {
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const orders    = useCollection('orders');
+  const defects   = useCollection('defects');
+  const siloStock = useCollection('siloStock');
+  const moulding  = useCollection('moulding');
+  const currentTab = TABS.find(t=>t.id===activeTab);
+
+  return h('div',{style:{minHeight:'100vh',background:'#f2f4f7',fontFamily:"'Segoe UI','Helvetica Neue',sans-serif",maxWidth:520,margin:'0 auto'}},
+    // Header
+    h('div',{style:{background:'white',padding:'18px 20px 14px',boxShadow:'0 1px 8px rgba(0,0,0,0.07)',position:'sticky',top:0,zIndex:50}},
+      h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between'}},
+        h('div',{style:{display:'flex',alignItems:'center',gap:12}},
+          h('div',{style:{width:42,height:42,borderRadius:12,background:currentTab.color,display:'flex',alignItems:'center',justifyContent:'center',fontSize:20}},currentTab.icon),
+          h('div',null,
+            h('div',{style:{fontSize:17,fontWeight:800,color:'#111'}},currentTab.label),
+            h('div',{style:{fontSize:11,color:'#bbb'}},currentTab.description)
+          )
+        ),
+        h(LiveDot)
+      )
+    ),
+    // Content
+    h('div',{style:{padding:'18px 14px 100px'}},
+      activeTab==='dashboard' && h(Dashboard,{orders:orders.docs,defects:defects.docs,siloStock:siloStock.docs,moulding:moulding.docs,goTo:setActiveTab}),
+      activeTab==='orders'    && h(Orders,   {docs:orders.docs,   loading:orders.loading,   add:orders.add}),
+      activeTab==='defects'   && h(Defects,  {docs:defects.docs,  loading:defects.loading,  add:defects.add,  orders:orders.docs}),
+      activeTab==='silostock' && h(SiloStock,{docs:siloStock.docs,loading:siloStock.loading,add:siloStock.add}),
+      activeTab==='moulding'  && h(Moulding, {docs:moulding.docs, loading:moulding.loading, add:moulding.add})
+    ),
+    // Bottom Nav
+    h('div',{style:{position:'fixed',bottom:0,left:'50%',transform:'translateX(-50%)',width:'100%',maxWidth:520,background:'white',borderTop:'1px solid #eee',display:'flex',justifyContent:'space-around',padding:'8px 0 16px',zIndex:100,boxShadow:'0 -2px 16px rgba(0,0,0,0.07)'}},
+      TABS.map(t=>h('button',{key:t.id,onClick:()=>setActiveTab(t.id),style:{background:'none',border:'none',cursor:'pointer',display:'flex',flexDirection:'column',alignItems:'center',gap:3,padding:'4px 6px'}},
+        h('div',{style:{width:38,height:38,borderRadius:12,background:activeTab===t.id?t.color:'transparent',display:'flex',alignItems:'center',justifyContent:'center',fontSize:18,transition:'background 0.2s'}},t.icon),
+        h('span',{style:{fontSize:10,fontWeight:700,letterSpacing:0.2,color:activeTab===t.id?t.color:'#ccc'}},t.label)
+      ))
+    )
+  );
+}
+
+createRoot(document.getElementById('root')).render(h(App));
+</script>
+</body>
+</html>
